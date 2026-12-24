@@ -7560,3 +7560,117 @@ begin
   end loop;
 end
 $do$;
+
+-- from: 20261224102000_prevent_wal_and_scan_db_saturation.sql
+-- Prevents free-tier Postgres I/O & WAL saturation that knocked out Auth/PostgREST logins:
+--  1. Timeout abandoned PostgREST/postgres transactions (keep idle_session_timeout = 0).
+--  2. Run real-trade-settle-sweep every 30s instead of every 5s + prune cron/pg_net history hourly.
+--  3. Skip WAL/Realtime writes in sync_my_demo_balance when the user's demo balance did not change.
+--  4. Add missing (user_id, created_at desc) indexes so user queries stop full-scanning 15-19 MB tables.
+alter database postgres set idle_session_timeout = '0';
+alter role authenticator set idle_session_timeout = '0';
+alter role authenticator set idle_in_transaction_session_timeout = '15s';
+alter role postgres set idle_in_transaction_session_timeout = '20s';
+
+select cron.unschedule(jobid) from cron.job where jobname = 'real-trade-settle-sweep';
+select cron.schedule(
+  'real-trade-settle-sweep',
+  '30 seconds',
+  $cron$
+  select net.http_post(
+    url := 'https://iiydifwhpnkqbnkhvyuc.supabase.co/functions/v1/real-trade-settle',
+    headers := jsonb_build_object(
+      'Content-Type', 'application/json',
+      'x-sweep-secret', (select decrypted_secret from vault.decrypted_secrets where name = 'real_trade_sweep_secret')
+    ),
+    body := '{"mode":"sweep"}'::jsonb,
+    timeout_milliseconds := 25000
+  )
+  where exists (
+    select 1 from public.trades
+     where account_mode = 'real'
+       and is_simulated = false
+       and status = 'open'
+       and (
+         expires_at <= now()
+         or (duration_ticks is not null and tick_anchor_epoch is not null
+             and tick_anchor_epoch <= extract(epoch from now())::bigint)
+       )
+  );
+  $cron$
+);
+
+select cron.unschedule(jobid) from cron.job where jobname = 'cron-history-cleanup';
+select cron.schedule(
+  'cron-history-cleanup',
+  '0 * * * *',
+  $cron$
+    delete from cron.job_run_details where end_time < now() - interval '1 hour';
+    delete from net._http_response where created < now() - interval '1 hour';
+  $cron$
+);
+
+create or replace function public.sync_my_demo_balance(p_balance numeric, p_seen_admin_version bigint)
+returns table (balance numeric, admin_version bigint, updated_by text, accepted boolean)
+language plpgsql
+security definer
+set search_path = ''
+as $fn$
+#variable_conflict use_column
+declare
+  v_user uuid := auth.uid();
+  v_row public.simulated_balances%rowtype;
+  v_bal numeric := round(p_balance, 2);
+begin
+  if v_user is null then
+    raise exception 'not_authenticated' using errcode = '28000';
+  end if;
+  if p_balance is null or p_balance < 0 or p_balance > 1000000000 then
+    raise exception 'invalid_balance' using errcode = '22023';
+  end if;
+
+  select * into v_row from public.simulated_balances b where b.user_id = v_user;
+  if not found then
+    insert into public.simulated_balances (user_id, balance, reported_at)
+    values (v_user, v_bal, now())
+    on conflict (user_id) do nothing;
+    select * into v_row from public.simulated_balances b where b.user_id = v_user;
+  end if;
+
+  if v_row.admin_version > coalesce(p_seen_admin_version, 0) then
+    return query select v_row.balance, v_row.admin_version, v_row.updated_by, false;
+    return;
+  end if;
+
+  if v_row.balance is not distinct from v_bal and v_row.updated_by = 'user' then
+    return query select v_row.balance, v_row.admin_version, v_row.updated_by, true;
+    return;
+  end if;
+
+  update public.simulated_balances b
+  set balance = v_bal,
+      updated_by = 'user',
+      reported_at = now(),
+      updated_at = now()
+  where b.user_id = v_user
+    and b.admin_version <= coalesce(p_seen_admin_version, 0)
+  returning * into v_row;
+
+  if not found then
+    select * into v_row from public.simulated_balances b where b.user_id = v_user;
+    return query select v_row.balance, v_row.admin_version, v_row.updated_by, false;
+    return;
+  end if;
+
+  return query select v_row.balance, v_row.admin_version, v_row.updated_by, true;
+end;
+$fn$;
+
+create index if not exists trade_settlements_user_created_idx on public.trade_settlements (user_id, created_at desc);
+create index if not exists trade_settlements_trade_id_idx on public.trade_settlements (trade_id);
+create index if not exists trades_user_created_idx on public.trades (user_id, created_at desc);
+create index if not exists deposits_user_created_idx on public.deposits (user_id, created_at desc);
+create index if not exists wallet_ledger_user_created_idx on public.wallet_ledger (user_id, created_at desc);
+create index if not exists transactions_user_created_idx on public.transactions (user_id, created_at desc);
+create index if not exists withdrawals_user_created_idx on public.withdrawals (user_id, created_at desc);
+create index if not exists notifications_user_created_idx on public.notifications (user_id, created_at desc);
