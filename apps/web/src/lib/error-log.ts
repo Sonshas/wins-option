@@ -133,7 +133,7 @@ export function setErrorLogEscalator(fn: Escalate | null): void {
 
 /** Browser-extension / Deriv reconnect / opaque feed noise — do not store or escalate. */
 export function isIgnorableWindowNoise(message: string): boolean {
-  return /window\.ethereum|selectedAddress|metamask|failed to connect to metamask|resizeobserver loop|script error\.?$|deriv websocket (closed|error)|deriv websocket not (connected|open)|deriv connection timeout|deriv unavailable|live price is unavailable|request idle timeout/i.test(
+  return /window\.ethereum|selectedAddress|metamask|failed to connect to metamask|resizeobserver loop|script error\.?$|reading 'M_ID'|^value is null$|failed to execute '(removeChild|insertBefore)' on 'Node'|deriv (websocket (closed|error)|websocket not (connected|open)|connection timeout|request timeout|unavailable)|live price is unavailable|request idle timeout/i.test(
     message,
   )
 }

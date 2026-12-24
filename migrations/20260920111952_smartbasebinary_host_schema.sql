@@ -7674,3 +7674,46 @@ create index if not exists wallet_ledger_user_created_idx on public.wallet_ledge
 create index if not exists transactions_user_created_idx on public.transactions (user_id, created_at desc);
 create index if not exists withdrawals_user_created_idx on public.withdrawals (user_id, created_at desc);
 create index if not exists notifications_user_created_idx on public.notifications (user_id, created_at desc);
+
+-- from: 20261224162000_rls_initplan_security_and_withdrawal_index.sql
+alter policy accounts_select on public.accounts using (user_id = (select auth.uid()));
+alter policy audit_log_select on public.audit_log using (
+  user_id = (select auth.uid())
+  or coalesce((((select auth.jwt()) -> 'app_metadata'::text) ->> 'role'::text), ''::text) = any (array['admin'::text, 'superadmin'::text, 'finance'::text])
+);
+alter policy bot_runs_select on public.bot_runs using (user_id = (select auth.uid()));
+alter policy deposits_select on public.deposits using (user_id = (select auth.uid()));
+alter policy kyc_reviews_select on public.kyc_reviews using (user_id = (select auth.uid()));
+alter policy notifications_select on public.notifications using (user_id = (select auth.uid()));
+alter policy profiles_select on public.profiles using (user_id = (select auth.uid()));
+alter policy service_charges_select on public.service_charges using (user_id = (select auth.uid()));
+alter policy simulated_balances_read on public.simulated_balances using (user_id = (select auth.uid()) or public.is_superadmin());
+alter policy simulated_win_rate_overrides_read on public.simulated_win_rate_overrides using (user_id = (select auth.uid()) or public.is_superadmin());
+alter policy support_messages_select on public.support_messages using (
+  sender_user_id = (select auth.uid())
+  or exists (
+    select 1 from public.support_tickets t
+     where t.id = support_messages.ticket_id
+       and t.user_id = (select auth.uid())
+  )
+);
+alter policy support_tickets_select on public.support_tickets using (user_id = (select auth.uid()));
+alter policy trade_settlements_select on public.trade_settlements using (user_id = (select auth.uid()));
+alter policy trades_select on public.trades using (user_id = (select auth.uid()));
+alter policy transactions_select on public.transactions using (user_id = (select auth.uid()));
+alter policy users_select on public.users using (id = (select auth.uid()));
+alter policy wallet_ledger_select on public.wallet_ledger using (user_id = (select auth.uid()));
+alter policy wallets_select on public.wallets using (user_id = (select auth.uid()));
+alter policy withdrawals_select on public.withdrawals using (user_id = (select auth.uid()));
+
+alter function public.set_updated_at() set search_path = '';
+alter function public.normalize_profile_phone(text) set search_path = '';
+
+revoke all on function public.handle_new_user() from public, anon, authenticated;
+revoke all on function public.limit_deposit_prompts() from public, anon, authenticated;
+revoke all on function public.email_for_phone(text) from public, anon, authenticated;
+grant execute on function public.email_for_phone(text) to service_role;
+
+create index if not exists trades_user_settled_real_idx
+  on public.trades (user_id)
+  where account_mode = 'real' and is_simulated = false and status in ('won', 'lost');

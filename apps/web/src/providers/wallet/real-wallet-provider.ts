@@ -208,9 +208,11 @@ function loadMoneyActivity(
   });
 }
 
-async function storedAuth(): Promise<{ url: string; headers: Record<string, string> } | null> {
+async function storedAuth(
+  forceRefresh = false,
+): Promise<{ url: string; headers: Record<string, string> } | null> {
   const api = supabaseApiAuth();
-  const token = await freshAccessToken();
+  const token = await freshAccessToken(forceRefresh);
   if (!api || !token) return null;
   return {
     url: api.url.replace(/\/$/, ""),
@@ -222,49 +224,73 @@ async function storedAuth(): Promise<{ url: string; headers: Record<string, stri
   };
 }
 
+type WalletReadAttempt =
+  | { ok: true; row: WalletRow | null }
+  | { ok: false; status?: number; reason: string };
+
 /**
  * The signed-in user's real wallet.
- * `null` means the read succeeded and there is no row.
- * `undefined` means the read did not finish — do not treat that as a zero balance.
+ * `ok: true, row: null` means the read succeeded and there is no row.
+ * `ok: false` means the read did not finish — do not treat that as a zero balance.
  */
 async function fetchOwnRealWallet(
   userId: string,
-): Promise<WalletRow | null | undefined> {
-  const auth = await storedAuth();
-  if (!auth) return undefined;
+  forceRefresh = false,
+): Promise<WalletReadAttempt> {
+  const auth = await storedAuth(forceRefresh);
+  if (!auth) return { ok: false, status: 401, reason: "Wallet read unauthenticated" };
   try {
     const response = await fetch(
       `${auth.url}/rest/v1/wallets?select=${WALLET_COLUMNS}&user_id=eq.${encodeURIComponent(userId)}&account_mode=eq.real&is_simulated=eq.false&limit=1`,
       { headers: auth.headers, signal: AbortSignal.timeout(WALLET_READ_TIMEOUT_MS) },
     );
-    if (!response.ok) return undefined;
+    if (response.status === 401 && !forceRefresh) {
+      return fetchOwnRealWallet(userId, true);
+    }
+    if (!response.ok) {
+      return { ok: false, status: response.status, reason: `Wallet read failed (HTTP ${response.status})` };
+    }
     const rows = (await response.json()) as unknown;
-    if (!Array.isArray(rows)) return undefined;
-    return (rows[0] as WalletRow | undefined) ?? null;
-  } catch {
-    return undefined;
+    if (!Array.isArray(rows)) {
+      return { ok: false, reason: "Wallet read returned invalid payload" };
+    }
+    return { ok: true, row: (rows[0] as WalletRow | undefined) ?? null };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { ok: false, reason: message || "Wallet read aborted" };
   }
 }
 
 async function fetchWalletFromFunction(
   userId: string,
-): Promise<WalletRow | null | undefined> {
-  const auth = await storedAuth();
-  if (!auth) return undefined;
+  forceRefresh = false,
+): Promise<WalletReadAttempt> {
+  const auth = await storedAuth(forceRefresh);
+  if (!auth) return { ok: false, status: 401, reason: "Wallet read unauthenticated" };
   try {
     const response = await fetch(`${auth.url}/functions/v1/real-wallet`, {
       method: "GET",
       headers: auth.headers,
       signal: AbortSignal.timeout(WALLET_READ_TIMEOUT_MS),
     });
-    if (!response.ok) return undefined;
+    if (response.status === 401 && !forceRefresh) {
+      return fetchWalletFromFunction(userId, true);
+    }
+    if (!response.ok) {
+      return { ok: false, status: response.status, reason: `Wallet function failed (HTTP ${response.status})` };
+    }
     const body = (await response.json()) as MoneyActivity;
-    if (!body || !Object.prototype.hasOwnProperty.call(body, "wallet")) return undefined;
+    if (!body || !Object.prototype.hasOwnProperty.call(body, "wallet")) {
+      return { ok: false, reason: "Wallet function returned invalid payload" };
+    }
     const wallet = body.wallet ?? null;
-    if (wallet && wallet.user_id !== userId) return undefined;
-    return wallet;
-  } catch {
-    return undefined;
+    if (wallet && wallet.user_id !== userId) {
+      return { ok: false, reason: "Wallet function returned mismatched user" };
+    }
+    return { ok: true, row: wallet };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { ok: false, reason: message || "Wallet read aborted" };
   }
 }
 
@@ -283,26 +309,37 @@ function cachedRealRow(userId: string): WalletRow | null {
 
 async function readRealWalletRow(userId: string): Promise<{
   data: WalletRow | null;
-  error: { message?: string } | null;
+  error: { message?: string; status?: number } | null;
 }> {
   let own = await fetchOwnRealWallet(userId);
-  if (own === undefined) {
+  if (!own.ok && own.status !== 401) {
     await new Promise((resolve) => setTimeout(resolve, 400));
     own = await fetchOwnRealWallet(userId);
   }
-  if (own !== undefined) {
-    if (own) walletRowCache = { userId, at: Date.now(), data: own };
-    return { data: own, error: null };
+  if (own.ok) {
+    if (own.row) walletRowCache = { userId, at: Date.now(), data: own.row };
+    return { data: own.row, error: null };
+  }
+  if (own.status === 401) {
+    const cached = cachedRealRow(userId);
+    if (cached) return { data: cached, error: null };
+    return { data: null, error: { message: own.reason, status: 401 } };
   }
   const viaFunction = await fetchWalletFromFunction(userId);
-  if (viaFunction) {
-    walletRowCache = { userId, at: Date.now(), data: viaFunction };
-    return { data: viaFunction, error: null };
+  if (viaFunction.ok && viaFunction.row) {
+    walletRowCache = { userId, at: Date.now(), data: viaFunction.row };
+    return { data: viaFunction.row, error: null };
   }
   const cached = cachedRealRow(userId);
   if (cached) return { data: cached, error: null };
-  if (viaFunction === null) return { data: null, error: null };
-  return { data: null, error: { message: "Wallet read failed" } };
+  if (viaFunction.ok) return { data: null, error: null };
+  return {
+    data: null,
+    error: {
+      message: viaFunction.reason || own.reason || "Wallet read failed",
+      status: viaFunction.status ?? own.status,
+    },
+  };
 }
 
 function mapTxStatus(status: string): TransactionStatus {
@@ -420,7 +457,9 @@ export const realWalletProvider: WalletProvider = {
     const { data, error } = await readRealWalletRow(userId);
 
     if (error) {
-      reportBackendIssue("wallet", "wallets.read", error);
+      if (error.status !== 401) {
+        reportBackendIssue("wallet", "wallets.read", error);
+      }
       return notConnected(
         emptyRealWallet(),
         `${realAccountShort()} wallet could not be loaded. Please try again later.`,

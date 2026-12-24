@@ -82,8 +82,8 @@ async function loadDueTrades(input: {
                and tick_anchor_epoch <= extract(epoch from now())::bigint
              )
            )
-           and (${userId}::uuid is null or user_id = ${userId}::uuid)
-           and (${tradeId}::uuid is null or id = ${tradeId}::uuid)
+           ${userId ? sql`and user_id = ${userId}::uuid` : sql``}
+           ${tradeId ? sql`and id = ${tradeId}::uuid` : sql``}
          order by expires_at asc
          limit ${limit}
       `,

@@ -308,12 +308,13 @@ function refreshStoredSession(force: boolean): Promise<string | null> {
  * Access token for a direct fetch: refreshes first when the stored one is expired or about to be,
  * so a wallet or profile read never goes out with a token the server will reject.
  */
-export async function freshAccessToken(): Promise<string | null> {
+export async function freshAccessToken(forceRefresh = false): Promise<string | null> {
   const parsed = readStoredAuthPayload()
   const expiresAt = parsed?.expires_at ?? parsed?.currentSession?.expires_at
-  if (typeof expiresAt === 'number' && expiresAt * 1000 - Date.now() < 60_000) {
+  if (forceRefresh || (typeof expiresAt === 'number' && expiresAt * 1000 - Date.now() < 60_000)) {
     const next = await refreshStoredSession(true)
     if (next) return next
+    if (forceRefresh) return null
   }
   return peekStoredAccessToken()
 }

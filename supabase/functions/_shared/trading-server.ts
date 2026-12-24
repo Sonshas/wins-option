@@ -44,8 +44,8 @@ async function realWinRatePercent(
 const DERIV_WS_URLS = [
   "wss://api.derivws.com/trading/v1/options/ws/public",
 ];
-const CONNECT_TIMEOUT_MS = 3_000;
-const REQUEST_TIMEOUT_MS = 3_000;
+const CONNECT_TIMEOUT_MS = 4_500;
+const REQUEST_TIMEOUT_MS = 4_500;
 const ENTRY_DEADLINE_MS = 4_000;
 
 export const corsHeaders = {

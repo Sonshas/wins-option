@@ -51,7 +51,7 @@ describe('plainAuthMessage', () => {
     expect(plainAuthMessage('User already registered')).toMatch(/already exists/)
     expect(plainAuthMessage('Invalid login credentials')).toBe('Email or password is incorrect.')
     expect(plainAuthMessage('Password should be at least 6 characters.')).toBe(
-      'Password should be at least 6 characters.',
+      'That password is too weak. Use at least 8 characters you do not use elsewhere.',
     )
     expect(plainAuthMessage('Password is known to be weak and easy to guess')).toMatch(/too weak/)
     expect(plainAuthMessage('For security purposes, you can only request this once every 60 seconds')).toMatch(

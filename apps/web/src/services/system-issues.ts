@@ -43,6 +43,7 @@ export function installErrorLogRemoteBridge(): void {
   setErrorLogEscalator((input) => {
     // Local Vite transform / a.log replay — not a production outage.
     if (input.area === "vite") return;
+    if (isTransientBackendNoise(input.message)) return;
     const fingerprint = `${input.area}:${input.operation}:${input.code ?? ""}:${input.message.slice(0, 80)}`;
     const now = Date.now();
     if ((lastSent.get(fingerprint) ?? 0) > now - THROTTLE_MS) return;
@@ -81,7 +82,7 @@ function describe(error: unknown): { code: string | null; message: string } {
 
 /** Client blips / feed reconnects — keep local log optional, do not open staff issues. */
 export function isTransientBackendNoise(message: string): boolean {
-  return /failed to send a request to the edge function|failed to fetch|networkerror when attempting to fetch|load failed|deriv websocket (closed|error)|deriv websocket not (connected|open)|deriv connection timeout|deriv unavailable|live price is unavailable|request idle timeout|rate limit|signal timed out|timeouterror|aborted|aborterror|window\.ethereum|selectedAddress|data api paused|chart feed (disconnected|reconnecting|connecting)|invalid symbol/i.test(
+  return /failed to send a request to the edge function|failed to fetch|networkerror when attempting to fetch|load failed|deriv (websocket (closed|error)|websocket not (connected|open)|connection timeout|request timeout|unavailable)|live price is unavailable|request idle timeout|rate limit|signal timed out|timeouterror|aborted|aborterror|window\.ethereum|selectedAddress|data api paused|chart feed (disconnected|reconnecting|connecting)|invalid symbol|reading 'M_ID'|^value is null$|failed to execute '(removeChild|insertBefore)' on 'Node'|wallet read (aborted|offline|unauthenticated)/i.test(
     message,
   );
 }
